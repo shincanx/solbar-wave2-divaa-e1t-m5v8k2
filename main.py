@@ -127,6 +127,12 @@ def on_batch(state, batch):
     if state.seq < LOOKBACK or state.seq % REBALANCE_EVERY != 0:
         return []
 
+    # Degenerate-account guard: with no equity there is nothing to size
+    # against, and negative cash would make every buy bound meaningless, so
+    # stay silent rather than emit orders the harness must reject.
+    if state.equity <= 0 or state.cash < 0:
+        return []
+
     # Rank every symbol with a positive eighteen-hour score, best first;
     # alphabetical tie-break keeps both grader executions identical.
     scored = []
@@ -158,7 +164,12 @@ def on_batch(state, batch):
     equity = state.equity
     target = TARGET_WEIGHT * equity
     cap_value = 0.25 * equity
+    # Dust floor: the larger of one whole quote unit (10**quote_scale raw
+    # units, i.e. one dollar at scale 6) and the harness minimum notional,
+    # so a computed top-up never dies as below_min_notional.
     one_dollar = 10 ** state.hello["capital"]["quote_scale"]
+    min_notional = int(state.hello["fees"]["min_notional_quote_units"])
+    dust_floor = max(one_dollar, min_notional)
 
     for symbol in candidates:
         held = state.positions.get(symbol)
@@ -166,7 +177,7 @@ def on_batch(state, batch):
         if value >= TOPUP_FRACTION * target:
             continue
         notional = min(target - value, cash_reply, cap_value - value)
-        if notional < one_dollar:
+        if notional < dust_floor:
             continue
         notional = int(notional)
         orders.append({
